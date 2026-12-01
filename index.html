@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Live-Dashboard für Yesoul Indoor Bikes mit YouTube-Overlay und FIT/TCX-Export">
+<title>Yesoul Dashboard</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header>
+  <h1>🚴 Yesoul Dashboard</h1>
+  <div class="status">
+    <span><span id="dotBike" class="dot"></span><span id="txtBike">Bike: nicht verbunden</span></span>
+    <span><span id="dotHr" class="dot"></span><span id="txtHr">HF-Sensor: nicht verbunden</span></span>
+    <span id="msg"></span>
+  </div>
+  <div class="btns">
+    <button id="btnBike" class="primary">Bike verbinden</button>
+    <button id="btnHr">HF-Sensor verbinden</button>
+    <button class="bStart" disabled>▶ Start</button>
+    <button class="bPause" disabled>⏸ Pause</button>
+    <button class="bFinish danger" disabled>■ Beenden</button>
+  </div>
+</header>
+
+<main>
+  <section class="videoWrap">
+    <div id="fileWarn" class="warn"><b>Hinweis:</b> Die Seite wurde direkt als Datei geöffnet. YouTube blockiert Einbettungen dann oft mit „Fehler 153“. Öffne die Seite stattdessen über GitHub Pages (https) oder lokal mit <code>start-local.bat</code> bzw. <code>python -m http.server 8000</code> im Ordner und dann <code>http://localhost:8000</code>.</div>
+    <div class="videoBar">
+      <input type="text" id="ytUrl" placeholder="YouTube-Link einfügen (Video oder Playlist), Enter zum Laden">
+      <button id="btnLoad" class="primary">Laden</button>
+      <label>Anzeige 1 <select id="selA"></select></label>
+      <label>Anzeige 2 <select id="selB"></select></label>
+      <label>Ecke <select id="selCorner">
+        <option value="tr">oben rechts</option><option value="tl">oben links</option>
+        <option value="br">unten rechts</option><option value="bl">unten links</option></select></label>
+      <label>Größe <select id="selSize">
+        <option value="13">Klein</option><option value="16">Mittel</option>
+        <option value="20">Groß</option><option value="26">Sehr groß</option></select></label>
+      <button id="btnFs">⛶ Vollbild</button>
+      <label><input type="checkbox" id="chkDash"> Kacheln &amp; Diagramme</label>
+    </div>
+    <div class="stage" id="stage">
+      <iframe id="yt" title="YouTube" allow="autoplay; encrypted-media; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin"></iframe>
+      <div class="empty" id="stageEmpty">YouTube-Link oben einfügen und auf „Laden“ klicken.<br>Das Overlay zeigt schon jetzt die Live-Werte, sobald das Bike verbunden ist.</div>
+      <div class="hud tr" id="hud"></div>
+      <div class="stageCtl">
+        <button class="bStart" disabled>▶ Start</button>
+        <button class="bPause" disabled>⏸</button>
+        <button class="bFinish danger" disabled>■ Beenden</button>
+        <span class="stTime" id="stTime">00:00:00</span>
+        <button id="btnFs2" title="Vollbild">⛶</button>
+      </div>
+    </div>
+  </section>
+  <div id="dash">
+  <div class="grid">
+    <div class="tile big p"><div class="label">Leistung</div><div class="value"><span id="power">–</span><span class="unit">W</span></div><div class="sub">Ø <span id="avgPower">–</span> W · Max <span id="maxPower">–</span> W · 3 s: <span id="p3">–</span> W</div></div>
+    <div class="tile big c"><div class="label">Trittfrequenz</div><div class="value"><span id="cad">–</span><span class="unit">rpm</span></div><div class="sub">Ø <span id="avgCad">–</span> rpm</div></div>
+    <div class="tile big h"><div class="label">Herzfrequenz</div><div class="value"><span id="hr">–</span><span class="unit">bpm</span></div><div class="sub">Ø <span id="avgHr">–</span> · Max <span id="maxHr">–</span> bpm</div></div>
+    <div class="tile big s"><div class="label">Geschwindigkeit</div><div class="value"><span id="speed">–</span><span class="unit">km/h</span></div><div class="sub">Ø <span id="avgSpeed">–</span> km/h</div></div>
+  </div>
+  <div class="grid" style="margin-top:14px">
+    <div class="tile small"><div class="label">Zeit</div><div class="value timer" id="time">00:00:00</div></div>
+    <div class="tile small"><div class="label">Distanz</div><div class="value"><span id="dist">0.00</span><span class="unit">km</span></div></div>
+    <div class="tile small"><div class="label">Arbeit</div><div class="value"><span id="kj">0</span><span class="unit">kJ</span></div><div class="sub">≈ kcal Verbrauch</div></div>
+    <div class="tile small"><div class="label">Bike-Widerstand</div><div class="value"><span id="res">–</span></div><div class="sub">falls vom Bike gemeldet</div></div>
+  </div>
+
+  <div class="charts">
+    <div class="chartbox"><h3>Leistung (W) – letzte 10 Min.</h3><canvas id="chPower"></canvas></div>
+    <div class="chartbox"><h3>Trittfrequenz (rpm) &amp; Herzfrequenz (bpm) – letzte 10 Min.</h3><canvas id="chCadHr"></canvas></div>
+  </div>
+
+  </div>
+
+  <div class="hint">
+    Läuft in Chrome oder Edge (Web Bluetooth). Für eingebettete YouTube-Videos die Seite über GitHub Pages oder <code>http://localhost:8000</code> öffnen. Vollbild bitte mit dem Button hier nutzen (nicht dem von YouTube), sonst verschwindet das Overlay. Das Yesoul muss eingeschaltet sein (kurz treten), und die Yesoul-App, deine Uhr oder andere Geräte dürfen nicht gleichzeitig mit dem Bike verbunden sein – die meisten Bikes erlauben nur eine Verbindung.<br>
+    Beim Beenden werden <b>.fit</b> und <b>.tcx</b> zum Download angeboten. Während der Fahrt wird alle paar Sekunden ein Backup im Browser gespeichert.
+  </div>
+</main>
+
+<script src="js/app.js"></script>
+</body>
+</html>
