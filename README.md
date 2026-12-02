@@ -8,6 +8,8 @@ Browser-Dashboard für Yesoul-Indoor-Bikes (und andere Bluetooth-Trainer). Läuf
 - Live-Anzeige: Leistung, Trittfrequenz, Herzfrequenz, Geschwindigkeit, Distanz, Arbeit, Widerstand
 - Eingebetteter YouTube-Player mit Overlay: zwei frei wählbare Anzeigen mit Mini-Kurve, Ecke und Größe einstellbar
 - Aufzeichnung mit Start, Pause und Beenden; Export als `.fit` und `.tcx`
+- Zusammenfassung nach dem Training (Dauer, Distanz, Kalorien, HF, Leistung, Normalized Power, TSS®, HF-Zonen, Verläufe)
+- Gespeicherte `.fit`- und `.tcx`-Dateien lassen sich wieder öffnen (Button oder Drag & Drop), auch von anderen Geräten und Apps
 
 ## Auf GitHub Pages veröffentlichen
 
@@ -41,4 +43,5 @@ Dann `http://localhost:8000` öffnen (unter Windows geht auch `start-local.bat`)
 index.html      Seite
 css/style.css   Styles
 js/app.js       Bluetooth, Aufzeichnung, Overlay, FIT/TCX-Export
+js/summary.js   Zusammenfassung, FIT/TCX-Import
 ```

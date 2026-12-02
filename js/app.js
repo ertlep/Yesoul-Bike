@@ -183,7 +183,7 @@ function buildTCX(){
   return `<?xml version="1.0" encoding="UTF-8"?>
 <TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2" xmlns:ns3="http://www.garmin.com/xmlschemas/ActivityExtension/v2">
 <Activities><Activity Sport="Biking"><Id>${iso(state.startTime)}</Id>
-<Lap StartTime="${iso(state.startTime)}"><TotalTimeSeconds>${state.elapsed}</TotalTimeSeconds><DistanceMeters>${state.dist.toFixed(1)}</DistanceMeters>
+<Lap StartTime="${iso(state.startTime)}"><TotalTimeSeconds>${state.elapsed}</TotalTimeSeconds><DistanceMeters>${state.dist.toFixed(1)}</DistanceMeters><MaximumSpeed>${(s.reduce((m,x)=>Math.max(m,x.speed||0),0)/3.6).toFixed(2)}</MaximumSpeed>
 <Calories>${Math.round(state.work/1000)}</Calories>`+
 (S.avgHr!=null?`<AverageHeartRateBpm><Value>${Math.round(S.avgHr)}</Value></AverageHeartRateBpm><MaximumHeartRateBpm><Value>${S.maxHr}</Value></MaximumHeartRateBpm>`:'')+
 `<Intensity>Active</Intensity><TriggerMethod>Manual</TriggerMethod>
@@ -208,24 +208,29 @@ function buildFIT(){
   function put(t,v){ if(t==='u16')u16(v); else if(t==='u32'||t==='u32z')u32(v); else u8(v); }
   function data(local,fields,vals){ u8(local); fields.forEach(([n,t],i)=>put(t,vals[i])); }
   const INV={enum:0xFF,u8:0xFF,u16:0xFFFF,u32:0xFFFFFFFF,u32z:0};
-  const nz=(v,t,sc=1)=> v==null? INV[t] : Math.max(0,Math.round(v*sc));
+  const CAP={enum:254,u8:254,u16:65534,u32:4294967294,u32z:4294967295};
+  const nz=(v,t,sc=1)=> v==null? INV[t] : Math.min(CAP[t],Math.max(0,Math.round(v*sc)));
 
   const tStart=fts(state.startTime), tEnd=fts(s.length?s[s.length-1].ts:Date.now());
   // file_id
   const fId=[[0,'enum'],[1,'u16'],[2,'u16'],[3,'u32z'],[4,'u32']];
   def(0,0,fId); data(0,fId,[4,255,0,1,tStart]);
   // record
-  const fRec=[[253,'u32'],[3,'u8'],[4,'u8'],[5,'u32'],[6,'u16'],[7,'u16']];
+  const fRec=[[253,'u32'],[3,'u8'],[4,'u8'],[5,'u32'],[6,'u16'],[7,'u16'],[10,'u8']];
   def(1,20,fRec);
-  s.forEach(x=>data(1,fRec,[fts(x.ts),nz(x.hr,'u8'),nz(x.cad,'u8'),nz(x.dist,'u32',100),nz((x.speed||0)/3.6,'u16',1000),nz(x.power,'u16')]));
+  s.forEach(x=>data(1,fRec,[fts(x.ts),nz(x.hr,'u8'),nz(x.cad,'u8'),nz(x.dist,'u32',100),nz((x.speed||0)/3.6,'u16',1000),nz(x.power,'u16'),nz(x.res,'u8')]));
   // lap
   const fLap=[[253,'u32'],[2,'u32'],[7,'u32'],[8,'u32'],[9,'u32']];
   def(2,19,fLap); data(2,fLap,[tEnd,tStart,state.elapsed*1000,state.elapsed*1000,Math.round(state.dist*100)]);
   // session
-  const fSes=[[253,'u32'],[2,'u32'],[7,'u32'],[8,'u32'],[9,'u32'],[5,'enum'],[6,'enum'],[20,'u16'],[21,'u16'],[16,'u8'],[17,'u8'],[18,'u8'],[19,'u8'],[26,'u16']];
+  const maxSp=s.reduce((m,x)=>Math.max(m,x.speed||0),0)/3.6, avgSp=state.dist/Math.max(1,state.elapsed);
+  const wall=Math.max(state.elapsed,tEnd-tStart);
+  const fSes=[[253,'u32'],[2,'u32'],[7,'u32'],[8,'u32'],[9,'u32'],[5,'enum'],[6,'enum'],[20,'u16'],[21,'u16'],[16,'u8'],[17,'u8'],[18,'u8'],[19,'u8'],[26,'u16'],
+    [11,'u16'],[14,'u16'],[15,'u16'],[22,'u16'],[23,'u16']];
   def(3,18,fSes);
-  data(3,fSes,[tEnd,tStart,state.elapsed*1000,state.elapsed*1000,Math.round(state.dist*100),2,6,
-    nz(S.avgPower,'u16'),nz(S.maxPower,'u16'),nz(S.avgHr,'u8'),nz(S.maxHr,'u8'),nz(S.avgCad,'u8'),nz(S.maxCad,'u8'),1]);
+  data(3,fSes,[tEnd,tStart,wall*1000,state.elapsed*1000,Math.round(state.dist*100),2,6,
+    nz(S.avgPower,'u16'),nz(S.maxPower,'u16'),nz(S.avgHr,'u8'),nz(S.maxHr,'u8'),nz(S.avgCad,'u8'),nz(S.maxCad,'u8'),1,
+    nz(state.work/1000,'u16'),nz(avgSp,'u16',1000),nz(maxSp,'u16',1000),0,0]);
   // activity
   const fAct=[[253,'u32'],[0,'u32'],[1,'u16'],[2,'enum'],[3,'enum'],[4,'enum']];
   def(4,34,fAct); data(4,fAct,[tEnd,state.elapsed*1000,1,0,26,1]);
@@ -241,13 +246,11 @@ function buildFIT(){
 
 function finish(){
   pauseRec();
-  if(state.samples.length<10){ msg('Zu kurze Aufzeichnung (< 10 s) – nichts exportiert.',true); resetRec(); return; }
-  const n='yesoul_'+stamp();
-  download(n+'.fit',buildFIT(),'application/octet-stream');
-  setTimeout(()=>download(n+'.tcx',buildTCX(),'application/vnd.garmin.tcx+xml'),400);
-  msg('Export: '+n+'.fit / .tcx');
-  try{ localStorage.removeItem('yesoul_backup'); }catch(e){}
+  if(state.samples.length<10){ msg('Zu kurze Aufzeichnung (< 10 s) – nichts gespeichert.',true); resetRec(); return; }
+  const exp={name:'yesoul_'+stamp(), fit:buildFIT(), tcx:buildTCX()};
+  const act=liveActivity();
   resetRec();
+  showSummary(act,{title:'Training beendet', exp});
 }
 function resetRec(){
   state.started=false; state.running=false; clearInterval(state.timer);

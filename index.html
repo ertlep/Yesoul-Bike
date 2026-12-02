@@ -21,6 +21,8 @@
     <button class="bStart" disabled>▶ Start</button>
     <button class="bPause" disabled>⏸ Pause</button>
     <button class="bFinish danger" disabled>■ Beenden</button>
+    <button id="btnOpen" title="Gespeicherte .fit- oder .tcx-Datei öffnen (oder per Drag &amp; Drop auf die Seite ziehen)">📂 Einheit öffnen</button>
+    <input type="file" id="fileIn" accept=".fit,.tcx" hidden>
   </div>
 </header>
 
@@ -81,6 +83,32 @@
   </div>
 </main>
 
+<div id="summary" class="modal" hidden>
+  <div class="sheet">
+    <div class="sheetHead">
+      <div><h2 id="sumTitle">Trainingszusammenfassung</h2><div id="sumSub" class="muted"></div></div>
+      <div class="btns">
+        <button id="btnDlFit" class="primary">⬇ FIT speichern</button>
+        <button id="btnDlTcx">⬇ TCX speichern</button>
+        <button id="btnSumClose">Schließen</button>
+      </div>
+    </div>
+    <div class="profileRow">
+      <label>FTP <input type="number" id="inFtp" min="0" max="600" placeholder="–"> W</label>
+      <label>HFmax <input type="number" id="inHrmax" min="100" max="250"> bpm</label>
+      <span>für TSS® und HF-Zonen</span>
+    </div>
+    <div class="sumGrid" id="sumStats"></div>
+    <h3>Weitere Werte</h3>
+    <div class="sumGrid" id="sumDetails"></div>
+    <h3>Zeit in Herzfrequenz-Zonen</h3>
+    <div class="zones" id="sumZones"></div>
+    <h3>Verläufe</h3>
+    <div id="sumCharts"></div>
+    <p class="hint" id="sumNote"></p>
+  </div>
+</div>
 <script src="js/app.js"></script>
+<script src="js/summary.js"></script>
 </body>
 </html>
