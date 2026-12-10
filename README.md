@@ -9,7 +9,13 @@ Browser-Dashboard für Yesoul-Indoor-Bikes (und andere Bluetooth-Trainer). Läuf
 - Eingebetteter YouTube-Player mit Overlay: zwei frei wählbare Anzeigen mit Mini-Kurve, Ecke und Größe einstellbar
 - Aufzeichnung mit Start, Pause und Beenden; Export als `.fit` und `.tcx`
 - Zusammenfassung nach dem Training (Dauer, Distanz, Kalorien, HF, Leistung, Normalized Power, TSS®, HF-Zonen, Verläufe)
+- In der Zusammenfassung lässt sich eine zweite Datei (z. B. die FIT-Datei der Suunto-Uhr) überlagern: gemeinsame Zeitachse, einstellbarer Versatz, automatische Ausrichtung, Vergleichstabelle, Export einer zusammengeführten Datei (z. B. Leistung vom Bike plus Herzfrequenz von der Uhr)
 - Gespeicherte `.fit`- und `.tcx`-Dateien lassen sich wieder öffnen (Button oder Drag & Drop), auch von anderen Geräten und Apps
+- **Zonen:** HF-Zonen (Standard: 138/147/157/166/191, HFmax 191) und FTP/Leistungszonen sind editierbar und werden im Browser gespeichert. Eigener Zonen-Streifen über der Bühne zeigt die aktuelle Zone und den Abstand zur nächsten und vorherigen Zone.
+- **Ohne YouTube-Video** zeigt die Bühne große Diagramme (Leistung, HF, Trittfrequenz; 8 Min. Verlauf, 2 Min. Vorschau, Zonenbänder, Programm-Ziele) und geht beim Start in den Vollbildmodus. Der Bildschirm bleibt dabei per Wake Lock an (Chrome/Edge, https oder localhost; Deckel zuklappen und Energiesparen bei sehr niedrigem Akku verhindert er nicht).
+- **Trainingsprogramme:** Ausdauer, Tempo, Sweet Spot, 4×4, 30/30, Pyramide, Regeneration in 30–90 min, dazu eigene Programme (Editor, JSON-Import/-Export). Ziele für HF und Leistung (aus FTP) werden angezeigt, mit Signaltönen und optionalen Sprachansagen. Der Widerstand wird weiterhin manuell am Bike eingestellt. Jeder Abschnitt wird eine Runde in FIT/TCX; die Zusammenfassung zeigt eine Abschnittstabelle mit Zeit im Ziel.
+- **Start-Erinnerung:** Wird getreten (≥ 20 rpm oder ≥ 30 W über 10 s), obwohl nichts läuft, erscheint ein Hinweis mit Ton. „Jetzt starten“ übernimmt die letzten Sekunden rückwirkend, „Später“ pausiert 5 Min., „Heute nicht“ bis zum Neuladen.
+- **Verlauf:** Beendete Einheiten werden automatisch in IndexedDB (nur in diesem Browser) gespeichert. Liste, Wochen-Trends (Dauer, Distanz, Arbeit, TSS, Ø HF/Leistung, Zeit in Zonen), geöffnete Dateien lassen sich nachträglich speichern, Backup als JSON exportieren/importieren.
 
 ## Auf GitHub Pages veröffentlichen
 
@@ -43,5 +49,9 @@ Dann `http://localhost:8000` öffnen (unter Windows geht auch `start-local.bat`)
 index.html      Seite
 css/style.css   Styles
 js/app.js       Bluetooth, Aufzeichnung, Overlay, FIT/TCX-Export
+js/zones.js     Profil, Zonen, Zonen-Streifen
+js/live.js      Diagramm-Bühne, Vollbild, Wake Lock, Start-Erinnerung
+js/program.js   Trainingsprogramme
 js/summary.js   Zusammenfassung, FIT/TCX-Import
+js/history.js   Verlauf (IndexedDB), Backup
 ```

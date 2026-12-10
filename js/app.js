@@ -5,8 +5,9 @@ const state = {
   live: {power:null, cad:null, speed:null, hr:null, res:null},
   running:false, started:false, startTime:null,
   samples:[], elapsed:0, dist:0, work:0,
-  timer:null
+  timer:null, laps:[]
 };
+const tickHooks=[];
 function msg(t, err){ const m=$('msg'); m.textContent=t||''; m.className = err?'err':''; }
 
 /* ---------- Bluetooth: Bike ---------- */
@@ -94,9 +95,19 @@ function setConn(k,on,name){
 }
 
 /* ---------- Aufzeichnung ---------- */
-function startRec(){
+function startRec(back){
   if(!state.started){
     state.started=true; state.startTime=Date.now(); state.samples=[]; state.elapsed=0; state.dist=0; state.work=0;
+    if(typeof back==='number' && back>0 && state.buf && state.buf.length){
+      // rückwirkend: letzte Sekunden aus dem Live-Puffer übernehmen
+      const n=Math.min(back,state.buf.length,60), now=Date.now();
+      state.startTime=now-n*1000;
+      state.buf.slice(-n).forEach((b,i)=>{
+        state.elapsed++; state.dist+=(b.speed||0)/3.6; state.work+=(b.power||0);
+        state.samples.push({ts:now-(n-i)*1000,el:state.elapsed,power:b.power,cad:b.cad,speed:b.speed,hr:b.hr,res:b.res,dist:state.dist});
+      });
+    }
+    state.laps=[{ts:state.startTime,name:'Vorlauf'}];
   }
   state.running=true;
   clearInterval(state.timer);
@@ -173,23 +184,41 @@ function download(name, data, type){
 }
 function stamp(){ const d=new Date(state.startTime); const p=n=>String(n).padStart(2,'0'); return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}`; }
 
+function lapRanges(){
+  const s=state.samples, L=(state.laps&&state.laps.length)?state.laps:[{ts:state.startTime,name:'Training'}];
+  return L.map((l,i)=>{
+    const a=l.ts, b=i+1<L.length?L[i+1].ts:Infinity;
+    const sm=s.filter(x=>x.ts>=a && x.ts<b);
+    return {lap:l,sm};
+  }).filter(r=>r.sm.length>0);
+}
+function lapStats(sm){
+  const av=(k,z)=>{ const v=sm.map(x=>x[k]).filter(x=>x!=null&&(!z||x>0)); return v.length?v.reduce((a,b)=>a+b,0)/v.length:null; };
+  const mx=k=>{ const v=sm.map(x=>x[k]).filter(x=>x!=null); return v.length?Math.max(...v):null; };
+  const d0=sm[0].dist-(sm[0].speed||0)/3.6;
+  return {n:sm.length, dist:sm[sm.length-1].dist-d0, avgP:av('power'),maxP:mx('power'),avgC:av('cad',true),maxC:mx('cad'),avgH:av('hr'),maxH:mx('hr'),
+    maxSp:sm.reduce((m,x)=>Math.max(m,x.speed||0),0)/3.6, work:sm.reduce((a,x)=>a+(x.power||0),0)};
+}
 function buildTCX(){
   const S=stats(), s=state.samples, iso=t=>new Date(t).toISOString();
-  const tp=s.map(x=>`<Trackpoint><Time>${iso(x.ts)}</Time><DistanceMeters>${x.dist.toFixed(1)}</DistanceMeters>`+
+  const tpOf=x=>`<Trackpoint><Time>${iso(x.ts)}</Time><DistanceMeters>${x.dist.toFixed(1)}</DistanceMeters>`+
     (x.hr!=null?`<HeartRateBpm><Value>${Math.round(x.hr)}</Value></HeartRateBpm>`:'')+
     (x.cad!=null?`<Cadence>${Math.round(x.cad)}</Cadence>`:'')+
     `<Extensions><ns3:TPX><ns3:Speed>${((x.speed||0)/3.6).toFixed(2)}</ns3:Speed>`+
-    (x.power!=null?`<ns3:Watts>${Math.round(x.power)}</ns3:Watts>`:'')+`</ns3:TPX></Extensions></Trackpoint>`).join('\n');
+    (x.power!=null?`<ns3:Watts>${Math.round(x.power)}</ns3:Watts>`:'')+`</ns3:TPX></Extensions></Trackpoint>`;
+  const esc=t=>String(t).replace(/[<>&"]/g,'');
+  const laps=lapRanges().map(r=>{ const q=lapStats(r.sm), pts=r.sm.map(x=>tpOf(x)).join('\n');
+    return `<Lap StartTime="${iso(r.sm[0].ts)}"><TotalTimeSeconds>${q.n}</TotalTimeSeconds><DistanceMeters>${q.dist.toFixed(1)}</DistanceMeters><MaximumSpeed>${q.maxSp.toFixed(2)}</MaximumSpeed>
+<Calories>${Math.round(q.work/1000)}</Calories>`+
+(q.avgH!=null?`<AverageHeartRateBpm><Value>${Math.round(q.avgH)}</Value></AverageHeartRateBpm><MaximumHeartRateBpm><Value>${q.maxH}</Value></MaximumHeartRateBpm>`:'')+
+`<Intensity>Active</Intensity><TriggerMethod>Manual</TriggerMethod>
+<Track>
+${pts}
+</Track><Notes>${esc(r.lap.name||'')}</Notes></Lap>`; }).join('\n');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2" xmlns:ns3="http://www.garmin.com/xmlschemas/ActivityExtension/v2">
 <Activities><Activity Sport="Biking"><Id>${iso(state.startTime)}</Id>
-<Lap StartTime="${iso(state.startTime)}"><TotalTimeSeconds>${state.elapsed}</TotalTimeSeconds><DistanceMeters>${state.dist.toFixed(1)}</DistanceMeters><MaximumSpeed>${(s.reduce((m,x)=>Math.max(m,x.speed||0),0)/3.6).toFixed(2)}</MaximumSpeed>
-<Calories>${Math.round(state.work/1000)}</Calories>`+
-(S.avgHr!=null?`<AverageHeartRateBpm><Value>${Math.round(S.avgHr)}</Value></AverageHeartRateBpm><MaximumHeartRateBpm><Value>${S.maxHr}</Value></MaximumHeartRateBpm>`:'')+
-`<Intensity>Active</Intensity><TriggerMethod>Manual</TriggerMethod>
-<Track>
-${tp}
-</Track></Lap><Notes>Yesoul Indoor Ride</Notes></Activity></Activities></TrainingCenterDatabase>`;
+${laps}<Notes>Yesoul Indoor Ride</Notes></Activity></Activities></TrainingCenterDatabase>`;
 }
 
 /* Minimaler FIT-Encoder (Activity-Datei) */
@@ -220,8 +249,11 @@ function buildFIT(){
   def(1,20,fRec);
   s.forEach(x=>data(1,fRec,[fts(x.ts),nz(x.hr,'u8'),nz(x.cad,'u8'),nz(x.dist,'u32',100),nz((x.speed||0)/3.6,'u16',1000),nz(x.power,'u16'),nz(x.res,'u8')]));
   // lap
-  const fLap=[[253,'u32'],[2,'u32'],[7,'u32'],[8,'u32'],[9,'u32']];
-  def(2,19,fLap); data(2,fLap,[tEnd,tStart,state.elapsed*1000,state.elapsed*1000,Math.round(state.dist*100)]);
+  const fLap=[[253,'u32'],[254,'u16'],[2,'u32'],[7,'u32'],[8,'u32'],[9,'u32'],[15,'u8'],[16,'u8'],[17,'u8'],[18,'u8'],[19,'u16'],[20,'u16']];
+  def(2,19,fLap);
+  const LR=lapRanges();
+  LR.forEach((r,i)=>{ const q=lapStats(r.sm), a=fts(r.sm[0].ts), b=fts(r.sm[r.sm.length-1].ts);
+    data(2,fLap,[b,i,a,q.n*1000,q.n*1000,Math.round(q.dist*100),nz(q.avgH,'u8'),nz(q.maxH,'u8'),nz(q.avgC,'u8'),nz(q.maxC,'u8'),nz(q.avgP,'u16'),nz(q.maxP,'u16')]); });
   // session
   const maxSp=s.reduce((m,x)=>Math.max(m,x.speed||0),0)/3.6, avgSp=state.dist/Math.max(1,state.elapsed);
   const wall=Math.max(state.elapsed,tEnd-tStart);
@@ -229,7 +261,7 @@ function buildFIT(){
     [11,'u16'],[14,'u16'],[15,'u16'],[22,'u16'],[23,'u16']];
   def(3,18,fSes);
   data(3,fSes,[tEnd,tStart,wall*1000,state.elapsed*1000,Math.round(state.dist*100),2,6,
-    nz(S.avgPower,'u16'),nz(S.maxPower,'u16'),nz(S.avgHr,'u8'),nz(S.maxHr,'u8'),nz(S.avgCad,'u8'),nz(S.maxCad,'u8'),1,
+    nz(S.avgPower,'u16'),nz(S.maxPower,'u16'),nz(S.avgHr,'u8'),nz(S.maxHr,'u8'),nz(S.avgCad,'u8'),nz(S.maxCad,'u8'),Math.max(1,LR.length),
     nz(state.work/1000,'u16'),nz(avgSp,'u16',1000),nz(maxSp,'u16',1000),0,0]);
   // activity
   const fAct=[[253,'u32'],[0,'u32'],[1,'u16'],[2,'enum'],[3,'enum'],[4,'enum']];
@@ -250,9 +282,11 @@ function finish(){
   const exp={name:'yesoul_'+stamp(), fit:buildFIT(), tcx:buildTCX()};
   const act=liveActivity();
   resetRec();
+  try{ if(typeof historySave==='function') historySave(act,exp); }catch(e){ console.warn(e); }
   showSummary(act,{title:'Training beendet', exp});
 }
 function resetRec(){
+  if(typeof clearProgram==='function') clearProgram();
   state.started=false; state.running=false; clearInterval(state.timer);
   syncBtns();
 }
@@ -315,7 +349,7 @@ function drawHud(){
   }
 }
 // Live-Verlauf für das Overlay läuft immer mit (auch ohne Aufzeichnung)
-setInterval(()=>{ state.buf.push(Object.assign({},state.live)); if(state.buf.length>300) state.buf.shift(); drawHud(); },1000);
+setInterval(()=>{ state.buf.push(Object.assign({},state.live)); if(state.buf.length>1200) state.buf.shift(); drawHud(); tickHooks.forEach(f=>{ try{f();}catch(e){ console.error(e); } }); },1000);
 
 function parseYT(input){
   input=(input||'').trim(); if(!input) return null;

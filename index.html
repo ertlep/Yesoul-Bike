@@ -13,7 +13,7 @@
   <div class="status">
     <span><span id="dotBike" class="dot"></span><span id="txtBike">Bike: nicht verbunden</span></span>
     <span><span id="dotHr" class="dot"></span><span id="txtHr">HF-Sensor: nicht verbunden</span></span>
-    <span id="msg"></span>
+    <span id="msg"></span><span id="wlInfo"></span>
   </div>
   <div class="btns">
     <button id="btnBike" class="primary">Bike verbinden</button>
@@ -21,6 +21,7 @@
     <button class="bStart" disabled>▶ Start</button>
     <button class="bPause" disabled>⏸ Pause</button>
     <button class="bFinish danger" disabled>■ Beenden</button>
+    <button id="btnHist">📈 Verlauf</button>
     <button id="btnOpen" title="Gespeicherte .fit- oder .tcx-Datei öffnen (oder per Drag &amp; Drop auf die Seite ziehen)">📂 Einheit öffnen</button>
     <input type="file" id="fileIn" accept=".fit,.tcx" hidden>
   </div>
@@ -32,6 +33,7 @@
     <div class="videoBar">
       <input type="text" id="ytUrl" placeholder="YouTube-Link einfügen (Video oder Playlist), Enter zum Laden">
       <button id="btnLoad" class="primary">Laden</button>
+      <button id="btnUnload" hidden>✕ Video entfernen</button>
       <label>Anzeige 1 <select id="selA"></select></label>
       <label>Anzeige 2 <select id="selB"></select></label>
       <label>Ecke <select id="selCorner">
@@ -43,9 +45,29 @@
       <button id="btnFs">⛶ Vollbild</button>
       <label><input type="checkbox" id="chkDash"> Kacheln &amp; Diagramme</label>
     </div>
+    <div class="videoBar">
+      <button id="btnZones">⚙ Zonen &amp; Profil</button>
+      <button id="btnProg" class="primary">📋 Trainingsprogramm</button><span id="progLabel" class="muted">kein Programm</span><button id="btnProgClear" title="Programm abwählen">✕</button>
+      <label><input type="checkbox" id="chkSpeech"> Ansagen (Sprache)</label>
+      <label><input type="checkbox" id="chkStrip"> Zonen-Streifen</label>
+      <label><input type="checkbox" id="chkFsStart"> Vollbild bei Start (ohne Video)</label>
+      <label><input type="checkbox" id="chkRemind"> Start-Erinnerung</label>
+    </div>
     <div class="stage" id="stage">
       <iframe id="yt" title="YouTube" allow="autoplay; encrypted-media; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin"></iframe>
       <div class="empty" id="stageEmpty">YouTube-Link oben einfügen und auf „Laden“ klicken.<br>Das Overlay zeigt schon jetzt die Live-Werte, sobald das Bike verbunden ist.</div>
+      <div class="zoneStrip" id="zoneStrip"></div>
+      <div class="chartView" id="chartView">
+        <div class="cvVals">
+          <div class="cvt p"><span>Leistung</span><b id="cvPower">–</b><small>W</small></div>
+          <div class="cvt h"><span>Herzfrequenz</span><b id="cvHr">–</b><small>bpm</small></div>
+          <div class="cvt c"><span>Trittfrequenz</span><b id="cvCad">–</b><small>rpm</small></div>
+          <div class="cvt s"><span>Geschw.</span><b id="cvSpeed">–</b><small>km/h</small></div>
+          <div class="cvt"><span>Zeit</span><b id="cvTime">00:00:00</b></div>
+          <div class="cvt"><span>Distanz</span><b id="cvDist">0.00</b><small>km</small></div>
+        </div>
+        <canvas id="cvcP"></canvas><canvas id="cvcH"></canvas><canvas id="cvcC"></canvas>
+      </div>
       <div class="hud tr" id="hud"></div>
       <div class="stageCtl">
         <button class="bStart" disabled>▶ Start</button>
@@ -90,25 +112,73 @@
       <div class="btns">
         <button id="btnDlFit" class="primary">⬇ FIT speichern</button>
         <button id="btnDlTcx">⬇ TCX speichern</button>
+        <button id="btnHistSave" hidden>💾 Im Verlauf speichern</button>
         <button id="btnSumClose">Schließen</button>
       </div>
     </div>
-    <div class="profileRow">
-      <label>FTP <input type="number" id="inFtp" min="0" max="600" placeholder="–"> W</label>
-      <label>HFmax <input type="number" id="inHrmax" min="100" max="250"> bpm</label>
-      <span>für TSS® und HF-Zonen</span>
+    <div class="profileRow"><button id="btnZones2">⚙ Zonen &amp; Profil (FTP, HF-Zonen)</button><span>gilt für TSS® und Zonenauswertung</span></div>
+    <div class="mergeRow">
+      <button id="btnOverlay" title="z. B. die FIT-Datei der Suunto-Uhr; per Drag &amp; Drop auf das Fenster geht es auch">＋ Zweite Datei überlagern (z. B. Suunto)</button>
+      <input type="file" id="fileIn2" accept=".fit,.tcx" hidden>
+      <label id="ovOffsetLbl" hidden>Versatz 2. Datei <input type="number" id="inOffset" value="0" step="1"> s</label>
+      <label id="ovSliderLbl" hidden><input type="range" id="rngOffset" min="-600" max="600" value="0" step="1"></label>
+      <button id="btnAlignStart" hidden>Starts angleichen</button>
+      <button id="btnAlignAuto" hidden>Automatisch ausrichten</button>
+      <button id="btnOvClear" hidden>Entfernen</button>
     </div>
+    <div class="mergeRow" id="mergeOut" hidden>
+      <label><input type="checkbox" id="chkPrefHr" checked> HF aus der 2. Datei bevorzugen</label>
+      <button id="btnMergeFit" class="primary">⬇ Zusammengeführte FIT</button>
+      <button id="btnMergeTcx">⬇ Zusammengeführte TCX</button>
+      <span>Leistung, Trittfrequenz, Geschwindigkeit und Widerstand aus Datei 1, fehlende Werte aus Datei 2</span>
+    </div>
+    <div id="ovInfo" class="muted"></div>
+    <div id="ovCompare" hidden></div>
     <div class="sumGrid" id="sumStats"></div>
     <h3>Weitere Werte</h3>
     <div class="sumGrid" id="sumDetails"></div>
-    <h3>Zeit in Herzfrequenz-Zonen</h3>
+    <h3 id="segH" hidden>Abschnitte</h3>
+    <div id="sumSegs"></div>
+    <h3>Zeit in Zonen</h3>
     <div class="zones" id="sumZones"></div>
     <h3>Verläufe</h3>
     <div id="sumCharts"></div>
     <p class="hint" id="sumNote"></p>
   </div>
 </div>
+<div id="histModal" class="modal" hidden>
+  <div class="sheet">
+    <div class="sheetHead"><div><h2>Verlauf</h2><div class="muted" id="histSub">Einheiten werden beim Beenden automatisch in diesem Browser gespeichert (nur auf diesem Gerät).</div></div>
+      <div class="btns"><button id="btnHistExport">Backup exportieren</button><button id="btnHistImport">Backup importieren</button><input type="file" id="histFile" accept=".json" hidden><button id="btnHistClose" class="primary">Schließen</button></div></div>
+    <div class="sumGrid" id="histCards"></div>
+    <div class="chartbox"><h3>Pro Woche <select id="histMetric"></select></h3><canvas id="histChart"></canvas></div>
+    <h3>Einheiten</h3>
+    <div id="histList"></div>
+  </div>
+</div>
+<div id="progModal" class="modal" hidden>
+  <div class="sheet">
+    <div class="sheetHead"><div><h2>Trainingsprogramme</h2><div class="muted">Anzeige und Signaltöne – Widerstand stellst du am Bike selbst ein. Jeder Abschnitt wird eine Runde in FIT/TCX.</div></div>
+      <div class="btns"><button id="btnProgExport">Eigene exportieren</button><button id="btnProgImport">Importieren</button><input type="file" id="progFile" accept=".json" hidden><button id="btnProgClose" class="primary">Schließen</button></div></div>
+    <div class="pgWrap"><div id="pgList"></div><div id="pgDetail"></div></div>
+  </div>
+</div>
+<div id="zonesModal" class="modal" hidden>
+  <div class="sheet narrow">
+    <div class="sheetHead"><div><h2>Zonen &amp; Profil</h2><div class="muted">Obere Grenzen je Zone. Änderungen werden im Browser gespeichert.</div></div>
+      <div class="btns"><button id="btnZonesClose" class="primary">Fertig</button></div></div>
+    <h3>Herzfrequenz-Zonen <button id="btnZHrDef">Standard</button></h3>
+    <div id="zedHr"></div>
+    <h3>FTP &amp; Leistungszonen</h3>
+    <div class="profileRow"><label>FTP <input type="number" id="inFtp" min="0" max="900" placeholder="–"> W</label><span>ohne FTP keine Leistungszonen / kein Leistungs-TSS</span> <button id="btnZPwDef">Standard</button></div>
+    <div id="zedPw"></div>
+  </div>
+</div>
 <script src="js/app.js"></script>
+<script src="js/zones.js"></script>
+<script src="js/live.js"></script>
+<script src="js/program.js"></script>
 <script src="js/summary.js"></script>
+<script src="js/history.js"></script>
 </body>
 </html>

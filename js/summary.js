@@ -5,10 +5,6 @@
    ============================================================ */
 
 const FIT_EPOCH = 631065600;                       // Sekunden zwischen 1970 und 31.12.1989
-const profile = Object.assign({ftp:0, hrmax:190},
-  (()=>{ try{ return JSON.parse(localStorage.getItem('yesoul_profile')||'{}'); }catch(e){ return {}; } })());
-function saveProfile(){ try{ localStorage.setItem('yesoul_profile',JSON.stringify(profile)); }catch(e){} }
-
 let current = null;        // {act, opts}
 let sumDraws = [];         // Redraw-Funktionen der Diagramme
 let pendingExport = false; // frisch aufgezeichnet, aber noch nicht heruntergeladen
@@ -43,13 +39,13 @@ function decodeFIT(buf){
   const sig=String.fromCharCode(dv.getUint8(8),dv.getUint8(9),dv.getUint8(10),dv.getUint8(11));
   if(sig!=='.FIT') throw new Error('keine FIT-Datei');
   const end=Math.min(len-2, hlen+dv.getUint32(4,true));
-  const defs={}, records=[], sessions=[]; let pos=hlen, lastTs=0;
+  const defs={}, records=[], sessions=[], lapMsgs=[]; let pos=hlen, lastTs=0;
   const readData=d=>{
     const m={};
     for(const f of d.fields){ m[f.num]=fitVal(dv,pos,f,d.le); pos+=f.size; }
     pos+=d.dsize; return m;
   };
-  const dispatch=(d,m)=>{ if(m[253]!=null) lastTs=m[253]; if(d.g===20) records.push(m); else if(d.g===18) sessions.push(m); };
+  const dispatch=(d,m)=>{ if(m[253]!=null) lastTs=m[253]; if(d.g===20) records.push(m); else if(d.g===18) sessions.push(m); else if(d.g===19) lapMsgs.push(m); };
   try{
     while(pos<end){
       const h=dv.getUint8(pos++);
@@ -77,7 +73,8 @@ function decodeFIT(buf){
   });
   if(!samples.length) throw new Error('keine Aufzeichnungspunkte in der Datei');
   const s=sessions[0]||{};
-  return {samples, meta:{calories:s[11]!=null?s[11]:null, dist:s[9]!=null?s[9]/100:null}};
+  const laps=lapMsgs.filter(m=>m[2]!=null).sort((a,b)=>a[2]-b[2]).map((m,i)=>({ts:(m[2]+FIT_EPOCH)*1000,name:'Runde '+(i+1)}));
+  return {samples, meta:{calories:s[11]!=null?s[11]:null, dist:s[9]!=null?s[9]/100:null, laps}};
 }
 
 /* ---------- TCX-Decoder ---------- */
@@ -98,7 +95,8 @@ function decodeTCX(text){
   [...doc.getElementsByTagNameNS('*','Lap')].forEach(l=>{
     [...l.children].forEach(c=>{ if(c.localName==='Calories'){ const v=num(c.textContent); if(v!=null){ cal+=v; hasCal=true; } } });
   });
-  return {samples, meta:{calories:hasCal?cal:null, dist:null}};
+  const laps=[...doc.getElementsByTagNameNS('*','Lap')].map((l,i)=>{ const nn=[...l.children].find(c=>c.localName==='Notes'); return {ts:Date.parse(l.getAttribute('StartTime')),name:(nn&&nn.textContent.trim())||('Runde '+(i+1))}; }).filter(l=>Number.isFinite(l.ts));
+  return {samples, meta:{calories:hasCal?cal:null, dist:null, laps}};
 }
 
 /* ---------- Auswertung ---------- */
@@ -131,9 +129,11 @@ function analyzeActivity(act){
   const work=P.length?sum(P)/1000:null;                // kJ (1 Hz)
   let up=0, down=0, ref=null;
   vals('alt').forEach(v=>{ if(ref==null) ref=v; else if(v-ref>=1){ up+=v-ref; ref=v; } else if(ref-v>=1){ down+=ref-v; ref=v; } });
-  const hrmax=profile.hrmax>0?profile.hrmax:190;
+  const hrmax=hrMax();
   const zones=[0,0,0,0,0];
-  H.forEach(v=>{ const p=v/hrmax; zones[p<0.6?0:p<0.7?1:p<0.8?2:p<0.9?3:4]++; });
+  H.forEach(v=>{ zones[zoneIndex('hr',Math.round(v))]++; });
+  const pzt=zoneTable('pw'), pzones=pzt?pzt.map(()=>0):null;
+  if(pzt) P.forEach(v=>{ pzones[zoneIndex('pw',Math.round(v))]++; });
   let tss=null, IF=null;
   if(profile.ftp>0 && np){ IF=np/profile.ftp; tss=timer*np*IF/(profile.ftp*3600)*100; }
   const calories=(act.meta&&act.meta.calories!=null)?act.meta.calories:(work!=null?Math.round(work):null);
@@ -141,7 +141,7 @@ function analyzeActivity(act){
     avgPower:avg(P), maxPower:mx(P), np, best5:bestOf(P,300), best20:bestOf(P,1200), work, calories,
     avgHr:avg(H), maxHr:mx(H), avgCad:avg(C), maxCad:mx(C),
     avgSpeed:(dist!=null&&timer>0)?dist/timer*3.6:avg(V), maxSpeed:mx(V),
-    avgRes:avg(RS), maxRes:mx(RS), up, down, hrmax, zones, hrSecs:H.length, tss, IF};
+    avgRes:avg(RS), maxRes:mx(RS), up, down, hrmax, zones, pzones, pzt, hrSecs:H.length, tss, IF};
 }
 
 /* ---------- Diagramme ---------- */
@@ -155,34 +155,40 @@ function smoothArr(a,k){
   return r;
 }
 function niceAxisMax(d){ if(!(d>0)) return 4; const u=Math.pow(10,Math.max(0,Math.floor(Math.log10(d))-1)); return Math.ceil(d*1.05/u/4)*4*u; }
-function makeChart(box, arr, color, unit, dec, ranged){
+function makeChart(box, s1, s2, o){
   const cv=box.querySelector('canvas'), ro=box.querySelector('.ro'), pad={l:44,r:8,t:8,b:20};
-  const nn=arr.filter(v=>v!=null);
-  const dmax=nn.reduce((m,v)=>v>m?v:m,-Infinity), dmin=nn.reduce((m,v)=>v<m?v:m,Infinity);
+  const all=s1.arr.concat(s2?s2.arr:[]).filter(v=>v!=null);
+  const dmax=all.reduce((m,v)=>v>m?v:m,-Infinity), dmin=all.reduce((m,v)=>v<m?v:m,Infinity);
   let lo=0, hi=niceAxisMax(dmax);
-  if(ranged){ lo=Math.max(0,Math.floor((dmin-5)/10)*10); hi=Math.ceil((dmax+5)/10)*10; if(hi<=lo) hi=lo+10; }
+  if(o.ranged){ lo=Math.max(0,Math.floor((dmin-5)/10)*10); hi=Math.ceil((dmax+5)/10)*10; if(hi<=lo) hi=lo+10; }
   let hoverI=null;
+  const N=s1.arr.length;
   function draw(){
     const w=cv.clientWidth, h=cv.clientHeight; if(!w||!h) return;
     const dpr=window.devicePixelRatio||1; cv.width=w*dpr; cv.height=h*dpr;
     const c=cv.getContext('2d'); c.scale(dpr,dpr);
-    const pw=w-pad.l-pad.r, ph=h-pad.t-pad.b, N=arr.length;
+    const pw=w-pad.l-pad.r, ph=h-pad.t-pad.b;
     c.font='11px system-ui'; c.lineWidth=1; c.strokeStyle='#26303d'; c.fillStyle='#8b97a7';
     for(let g=0;g<=4;g++){ const y=pad.t+ph*g/4; c.beginPath(); c.moveTo(pad.l,y); c.lineTo(w-pad.r,y); c.stroke(); c.fillText(String(Math.round(hi-(hi-lo)*g/4)),4,y+4); }
     for(let g=0;g<=4;g++){ const x=pad.l+pw*g/4; c.fillText(tlabel((N-1)*g/4), Math.min(x-12,w-40), h-5); }
-    c.strokeStyle=color; c.lineWidth=1.6; c.lineJoin='round'; c.beginPath(); let pen=false;
-    for(let i=0;i<N;i++){
-      const v=arr[i]; if(v==null){ pen=false; continue; }
-      const x=pad.l+pw*i/Math.max(1,N-1), y=pad.t+ph*(1-(v-lo)/((hi-lo)||1));
-      if(!pen){ c.moveTo(x,y); pen=true; } else c.lineTo(x,y);
-    }
-    c.stroke();
+    [s1,s2].forEach((s,si)=>{
+      if(!s) return;
+      c.setLineDash(si?[6,4]:[]); c.strokeStyle=s.color; c.lineWidth=1.6; c.lineJoin='round'; c.beginPath(); let pen=false;
+      for(let i=0;i<N;i++){
+        const v=s.arr[i]; if(v==null){ pen=false; continue; }
+        const x=pad.l+pw*i/Math.max(1,N-1), y=pad.t+ph*(1-(v-lo)/((hi-lo)||1));
+        if(!pen){ c.moveTo(x,y); pen=true; } else c.lineTo(x,y);
+      }
+      c.stroke();
+    });
+    c.setLineDash([]);
     if(hoverI!=null){ const x=pad.l+pw*hoverI/Math.max(1,N-1); c.strokeStyle='rgba(255,255,255,.4)'; c.beginPath(); c.moveTo(x,pad.t); c.lineTo(x,pad.t+ph); c.stroke(); }
   }
+  const fv=v=>v==null?'–':nf(v,o.dec)+' '+o.unit;
   cv.onmousemove=e=>{
-    const r=cv.getBoundingClientRect(), pw=r.width-pad.l-pad.r, N=arr.length;
+    const r=cv.getBoundingClientRect(), pw=r.width-pad.l-pad.r;
     hoverI=Math.max(0,Math.min(N-1,Math.round((e.clientX-r.left-pad.l)/pw*(N-1))));
-    const v=arr[hoverI]; ro.textContent=tlabel(hoverI)+' · '+(v==null?'–':nf(v,dec)+' '+unit); draw();
+    ro.textContent=tlabel(hoverI)+' · '+fv(s1.arr[hoverI])+(s2?'  |  '+fv(s2.arr[hoverI]):''); draw();
   };
   cv.onmouseleave=()=>{ hoverI=null; ro.textContent=''; draw(); };
   draw(); return draw;
@@ -191,12 +197,11 @@ function makeChart(box, arr, color, unit, dec, ranged){
 /* ---------- Anzeige ---------- */
 const ZONE_COLORS=['#6c7a8d','#35c2ff','#7ddc6b','#ffb23f','#ff3b6b'];
 function renderSummary(){
-  const {act,opts}=current, R=analyzeActivity(act);
+  const {act,opts}=current, R=analyzeActivity(act); current.R=R;
   const card=(l,v,u,cls)=>'<div class="stat'+(v==='–'?' dim':'')+(cls?' '+cls:'')+'"><div class="l">'+l+'</div><div class="v">'+v+(u?'<small>'+u+'</small>':'')+'</div></div>';
   const dateStr=new Date(R.t0).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'});
   $('sumTitle').textContent = opts.title || 'Trainingszusammenfassung';
   $('sumSub').textContent = dateStr + ' · ' + tlabel(R.timer);
-  $('inFtp').value = profile.ftp>0?profile.ftp:''; $('inHrmax').value = profile.hrmax;
 
   const main=[
     card('Datum und Startzeit',dateStr,'','sm'), card('Dauer',tlabel(R.timer),''),
@@ -221,56 +226,178 @@ function renderSummary(){
   $('sumDetails').innerHTML=det.join('');
 
   // Herzfrequenz-Zonen
-  const b=[0,.6,.7,.8,.9,1].map(p=>Math.round(R.hrmax*p));
-  const zl=['Z1 · < '+b[1],'Z2 · '+b[1]+'–'+(b[2]-1),'Z3 · '+b[2]+'–'+(b[3]-1),'Z4 · '+b[3]+'–'+(b[4]-1),'Z5 · ≥ '+b[4]];
-  $('sumZones').innerHTML = R.hrSecs ? R.zones.map((sec,i)=>{
-    const pc=sec/R.hrSecs*100;
-    return '<div class="z"><span class="zl">'+zl[i]+' bpm</span><span class="bar"><i style="width:'+pc.toFixed(1)+'%;background:'+ZONE_COLORS[i]+'"></i></span><span class="zv">'+tlabel(sec)+' · '+nf(pc)+' %</span></div>';
-  }).join('') : '<div class="muted">Keine Herzfrequenzdaten in dieser Einheit.</div>';
+  const zrow=(lbl,col,sec,tot)=>{ const pc=sec/tot*100; return '<div class="z"><span class="zl">'+lbl+'</span><span class="bar"><i style="width:'+pc.toFixed(1)+'%;background:'+col+'"></i></span><span class="zv">'+tlabel(sec)+' · '+nf(pc)+' %</span></div>'; };
+  const ht=zoneTable('hr');
+  $('sumZones').innerHTML = R.hrSecs ? ht.map((z,i)=>zrow('Z'+(i+1)+' · '+(i?(z.lo+1)+'–'+z.hi:'≤ '+z.hi)+' bpm',z.col,R.zones[i],R.hrSecs)).join('') : '<div class="muted">Keine Herzfrequenzdaten in dieser Einheit.</div>';
+  if(R.pzt && R.pzones.some(x=>x>0)){
+    const tot=R.pzones.reduce((a,b)=>a+b,0);
+    $('sumZones').innerHTML += '<div class="muted" style="margin:14px 0 4px">Leistungszonen (FTP '+profile.ftp+' W)</div>'+R.pzt.map((z,i)=>zrow('Z'+(i+1)+' · '+(i?(z.lo+1)+'–'+z.hi:'≤ '+z.hi)+' W',z.col,R.pzones[i],tot)).join('');
+  }
 
-  // Verläufe
-  const box=$('sumCharts'); box.innerHTML=''; sumDraws=[];
-  const defs=[
-    ['Leistung (W, 10 s geglättet)', smoothArr(R.A.power,10),'--power','W',0,false],
-    ['Herzfrequenz (bpm)', R.A.hr.map(v=>v>0?v:null),'--hr','bpm',0,true],
-    ['Trittfrequenz (rpm, 5 s geglättet)', smoothArr(R.A.cad,5),'--cad','rpm',0,false],
-    ['Geschwindigkeit (km/h, 5 s geglättet)', smoothArr(R.A.speed,5),'--speed','km/h',1,false],
-    ['Widerstand', R.A.res,'--accent','',0,false]
-  ];
-  defs.forEach(([title,arr,col,unit,dec,ranged])=>{
-    if(!arr.some(v=>v!=null)) return;
-    const el=document.createElement('div'); el.className='chartbox';
-    el.innerHTML='<h3><span class="t"></span><span class="ro"></span></h3><canvas></canvas>';
-    el.querySelector('.t').textContent=title; box.appendChild(el);
-    sumDraws.push(makeChart(el,arr,cssVar(col),unit,dec,ranged));
-  });
-  $('sumNote').textContent='Kalorien: aus der Datei, sonst geschätzt aus der geleisteten Arbeit (1 kJ ≈ 1 kcal). TSS® wird aus Normalized Power und deiner FTP berechnet, HF-Zonen aus deiner maximalen Herzfrequenz (beides oben einstellbar).';
+  if(typeof renderSegments==='function') renderSegments(act);
+  renderCharts(R);
+  renderCompare();
+  $('sumNote').textContent='Kalorien: aus der Datei, sonst geschätzt aus der geleisteten Arbeit (1 kJ ≈ 1 kcal). TSS® wird aus Normalized Power und deiner FTP berechnet, Zonen und FTP stellst du über „Zonen & Profil“ ein.';
 }
+const esc=t=>String(t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function renderCharts(R){
+  const box=$('sumCharts'); box.innerHTML=''; sumDraws=[];
+  const ov=current.ov, offMs=ov?ov.offset*1000:0;
+  let tStart=R.t0, N=R.N;
+  if(ov){
+    tStart=Math.min(R.t0, ov.R.t0+offMs);
+    const tEnd=Math.max(R.t0+(R.N-1)*1000, ov.R.t0+offMs+(ov.R.N-1)*1000);
+    N=Math.floor((tEnd-tStart)/1000)+1;
+  }
+  const grid=(RR,f,off)=>{
+    const out=new Array(N).fill(null), sh=Math.round((RR.t0+off-tStart)/1000);
+    for(let i=0;i<RR.N;i++){ const k=i+sh; if(k>=0&&k<N) out[k]=RR.A[f][i]; }
+    return out;
+  };
+  const defs=[
+    ['Leistung (W, 10 s geglättet)','power',10,'--power','W',0,false],
+    ['Herzfrequenz (bpm)','hr',0,'--hr','bpm',0,true],
+    ['Trittfrequenz (rpm, 5 s geglättet)','cad',5,'--cad','rpm',0,false],
+    ['Geschwindigkeit (km/h, 5 s geglättet)','speed',5,'--speed','km/h',1,false],
+    ['Widerstand','res',0,'--accent','',0,false]
+  ];
+  defs.forEach(([title,f,sm,col,unit,dec,ranged])=>{
+    const prep=a=>{ let r=f==='hr'?a.map(v=>v>0?v:null):a; return sm?smoothArr(r,sm):r; };
+    const a1=prep(grid(R,f,0)), a2=ov?prep(grid(ov.R,f,offMs)):null;
+    const has1=a1.some(v=>v!=null), has2=!!a2&&a2.some(v=>v!=null);
+    if(!has1&&!has2) return;
+    const color=cssVar(col);
+    const el=document.createElement('div'); el.className='chartbox';
+    el.innerHTML='<h3><span class="t"></span><span class="ro"></span></h3><canvas></canvas>'+(ov?'<div class="lg"><i style="border-color:'+color+'"></i><span class="la"></span><i class="b"></i><span class="lb"></span></div>':'');
+    el.querySelector('.t').textContent=title;
+    if(ov){ el.querySelector('.la').textContent=current.opts.title||'Datei 1'; el.querySelector('.lb').textContent=ov.name; }
+    box.appendChild(el);
+    sumDraws.push(makeChart(el,{arr:a1,color},has2?{arr:a2,color:'#e8edf3'}:null,{unit,dec,ranged}));
+  });
+}
+function renderCompare(){
+  const el=$('ovCompare'), ov=current.ov;
+  if(!ov){ el.innerHTML=''; return; }
+  const A=current.R, B=ov.R, km=r=>nf(r.dist!=null?r.dist/1000:null,2);
+  const rows=[['Dauer',tlabel(A.timer),tlabel(B.timer)],['Distanz (km)',km(A),km(B)],['Kalorien (kcal)',nf(A.calories),nf(B.calories)],
+    ['Ø HF (bpm)',nf(A.avgHr),nf(B.avgHr)],['Max. HF (bpm)',nf(A.maxHr),nf(B.maxHr)],
+    ['Ø Leistung (W)',nf(A.avgPower),nf(B.avgPower)],['Max. Leistung (W)',nf(A.maxPower),nf(B.maxPower)],
+    ['Ø Trittfrequenz (rpm)',nf(A.avgCad),nf(B.avgCad)],['Max. Geschwindigkeit (km/h)',nf(A.maxSpeed,1),nf(B.maxSpeed,1)]];
+  el.innerHTML='<table class="cmp"><thead><tr><th></th><th>'+esc(current.opts.title||'Datei 1')+'</th><th>'+esc(ov.name)+'</th></tr></thead><tbody>'+
+    rows.map(r=>'<tr><td>'+r[0]+'</td><td>'+r[1]+'</td><td>'+r[2]+'</td></tr>').join('')+'</tbody></table>';
+}
+
+/* ---------- Zweite Datei überlagern / zusammenführen ---------- */
+function updateOvUi(){
+  const on=!!(current&&current.ov);
+  ['ovOffsetLbl','ovSliderLbl','btnAlignStart','btnAlignAuto','btnOvClear','mergeOut','ovCompare'].forEach(id=>{ $(id).hidden=!on; });
+  if(on){ $('inOffset').value=current.ov.offset; $('rngOffset').value=Math.max(-600,Math.min(600,current.ov.offset)); }
+  else{ $('ovInfo').textContent=''; $('ovInfo').className='muted'; }
+}
+function ovMsg(t,err){ $('ovInfo').textContent=t; $('ovInfo').className='muted'+(err?' err':''); }
+async function decodeFile(file){
+  const buf=await file.arrayBuffer(), b=new Uint8Array(buf);
+  const isFit=b.length>12 && String.fromCharCode(b[8],b[9],b[10],b[11])==='.FIT';
+  const act=isFit ? decodeFIT(buf) : decodeTCX(new TextDecoder().decode(buf));
+  act.raw={kind:isFit?'fit':'tcx',bytes:b,name:file.name}; return act;
+}
+async function loadOverlay(file){
+  if(!current||!current.R) return;
+  try{
+    const actB=await decodeFile(file), RB=analyzeActivity(actB), A=current.R;
+    const overlap=Math.min(A.t0+(A.N-1)*1000, RB.t0+(RB.N-1)*1000)-Math.max(A.t0,RB.t0);
+    let off=0, info;
+    if(overlap<=0){ off=Math.round((A.t0-RB.t0)/1000); info='Die Zeitstempel überlappen nicht (Uhr falsch gestellt?). Die Starts wurden angeglichen (Versatz '+off+' s). Feinabgleich über den Versatz.'; }
+    else info='Zeitstempel überlappen '+tlabel(overlap/1000)+', Versatz 0 s (gleiche Uhrzeit). Für den Feinabgleich den Versatz anpassen.';
+    current.ov={act:actB,name:file.name,offset:off,R:RB};
+    updateOvUi(); ovMsg(info,false); renderCharts(A); renderCompare();
+  }catch(e){ ovMsg('Zweite Datei konnte nicht gelesen werden: '+e.message,true); }
+}
+let ovRaf=0;
+function setOffset(v){
+  if(!current||!current.ov) return;
+  current.ov.offset=Math.round(+v||0);
+  $('inOffset').value=current.ov.offset; $('rngOffset').value=Math.max(-600,Math.min(600,current.ov.offset));
+  cancelAnimationFrame(ovRaf); ovRaf=requestAnimationFrame(()=>renderCharts(current.R));
+}
+function autoAlign(){
+  const A=current.R, B=current.ov.R, base=Math.round((A.t0-B.t0)/1000);
+  for(const f of ['hr','power','cad','speed']){
+    const a=A.A[f], b=B.A[f];
+    if(!a.some(v=>v!=null) || !b.some(v=>v!=null)) continue;
+    const sa=smoothArr(a,5), sb=smoothArr(b,5);
+    let best=null;
+    for(let o=-300;o<=300;o++){                         // B-Zeit + o  ->  B-Index j = i + base - o
+      let n=0,sx=0,sy=0,sxx=0,syy=0,sxy=0;
+      for(let i=0;i<sa.length;i++){
+        const j=i+base-o; if(j<0||j>=sb.length) continue;
+        const x=sa[i], y=sb[j]; if(x==null||y==null) continue;
+        n++; sx+=x; sy+=y; sxx+=x*x; syy+=y*y; sxy+=x*y;
+      }
+      if(n<60) continue;
+      const den=Math.sqrt((n*sxx-sx*sx)*(n*syy-sy*sy)); if(!(den>0)) continue;
+      const r=(n*sxy-sx*sy)/den;
+      if(!best||r>best.r) best={o,r};
+    }
+    if(best && best.r>0.5){ setOffset(best.o); ovMsg('Automatisch ausgerichtet über '+({hr:'Herzfrequenz',power:'Leistung',cad:'Trittfrequenz',speed:'Geschwindigkeit'}[f])+': Versatz '+best.o+' s (Korrelation '+nf(best.r,2)+').',false); return; }
+  }
+  ovMsg('Keine gemeinsame Messgröße mit eindeutiger Übereinstimmung gefunden. Versatz bitte von Hand einstellen (typisch: wenige Sekunden).',true);
+}
+function mergedSamples(){
+  const A=current.R, B=current.ov.R, off=current.ov.offset*1000, prefHr=$('chkPrefHr').checked;
+  const sh=Math.round((B.t0+off-A.t0)/1000);            // Index in A  =  Index in B + sh
+  const bAt=(f,k)=>{ const j=k-sh; return (j>=0&&j<B.N)?B.A[f][j]:null; };
+  let d0=null; const out=[];
+  for(let k=0;k<A.N;k++){
+    const a=f=>A.A[f][k];
+    if(['power','hr','cad','speed','dist'].every(f=>a(f)==null)) continue;   // Pause
+    const hrB=bAt('hr',k);
+    const hr=(prefHr&&hrB!=null&&hrB>0)?hrB:(a('hr')!=null?a('hr'):hrB);
+    const dist=a('dist'); if(dist!=null&&d0==null) d0=dist;
+    out.push({ts:A.t0+k*1000, power:a('power')!=null?a('power'):bAt('power',k), hr:hr,
+              cad:a('cad')!=null?a('cad'):bAt('cad',k), speed:a('speed'), res:a('res'),
+              dist:dist!=null?dist-d0:null});
+  }
+  return out;
+}
+function exportMerged(kind){
+  const m=mergedSamples();
+  if(m.length<10){ ovMsg('Zu wenige gemeinsame Datenpunkte zum Zusammenführen.',true); return; }
+  const saved={startTime:state.startTime,samples:state.samples,elapsed:state.elapsed,dist:state.dist,work:state.work};
+  try{
+    let lastD=0; m.forEach(x=>{ if(x.dist!=null) lastD=x.dist; });
+    state.startTime=m[0].ts; state.samples=m; state.elapsed=m.length; state.dist=lastD;
+    state.work=m.reduce((t,x)=>t+(x.power||0),0);
+    const name='yesoul_merged_'+stamp();
+    if(kind==='fit') download(name+'.fit',buildFIT(),'application/octet-stream');
+    else download(name+'.tcx',buildTCX(),'application/vnd.garmin.tcx+xml');
+  }finally{ Object.assign(state,saved); }
+}
+
 function showSummary(act, opts){
   current={act, opts:opts||{}};
   const hasExp=!!current.opts.exp;
   $('btnDlFit').style.display=hasExp?'':'none'; $('btnDlTcx').style.display=hasExp?'':'none';
-  $('summary').hidden=false; document.body.style.overflow='hidden'; $('summary').scrollTop=0;
-  try{ renderSummary(); }catch(e){ $('summary').hidden=true; document.body.style.overflow=''; current=null; throw e; }
+  $('summary').hidden=false; syncScrollLock(); $('summary').scrollTop=0;
+  updateOvUi();
+  try{ renderSummary(); }catch(e){ $('summary').hidden=true; syncScrollLock(); current=null; throw e; }
   pendingExport=hasExp;
 }
 function closeSummary(){
   if(pendingExport && !confirm('Diese Einheit wurde noch nicht heruntergeladen. Trotzdem schließen?')) return;
-  pendingExport=false; $('summary').hidden=true; document.body.style.overflow='';
+  pendingExport=false; $('summary').hidden=true; syncScrollLock();
 }
 function markSaved(){ pendingExport=false; try{ localStorage.removeItem('yesoul_backup'); }catch(e){} }
 
 function liveActivity(){
   return {samples:state.samples.map(x=>({t:x.ts, power:x.power, hr:x.hr, cad:x.cad, speed:x.speed, dist:x.dist, res:x.res, alt:null})),
-          meta:{calories:Math.round(state.work/1000), dist:state.dist}};
+          meta:{calories:Math.round(state.work/1000), dist:state.dist, laps:(state.laps||[]).map(l=>Object.assign({},l))}};
 }
 
 /* ---------- Datei öffnen ---------- */
 async function openFile(file){
   try{
-    const buf=await file.arrayBuffer(), b=new Uint8Array(buf);
-    const isFit = b.length>12 && String.fromCharCode(b[8],b[9],b[10],b[11])==='.FIT';
-    const act = isFit ? decodeFIT(buf) : decodeTCX(new TextDecoder().decode(buf));
+    const act=await decodeFile(file);
     showSummary(act,{title:file.name});
     msg('');
   }catch(e){ msg('Datei konnte nicht gelesen werden: '+e.message,true); }
@@ -280,13 +407,21 @@ async function openFile(file){
 $('btnOpen').onclick=()=>$('fileIn').click();
 $('fileIn').onchange=e=>{ const f=e.target.files[0]; if(f) openFile(f); e.target.value=''; };
 window.addEventListener('dragover',e=>e.preventDefault());
-window.addEventListener('drop',e=>{ e.preventDefault(); const f=e.dataTransfer&&e.dataTransfer.files[0]; if(f) openFile(f); });
+window.addEventListener('drop',e=>{ e.preventDefault(); const f=e.dataTransfer&&e.dataTransfer.files[0]; if(!f) return; if(!$('summary').hidden && current) loadOverlay(f); else openFile(f); });
+$('btnOverlay').onclick=()=>$('fileIn2').click();
+$('fileIn2').onchange=e=>{ const f=e.target.files[0]; if(f) loadOverlay(f); e.target.value=''; };
+$('inOffset').oninput=()=>setOffset($('inOffset').value);
+$('rngOffset').oninput=()=>setOffset($('rngOffset').value);
+$('btnAlignStart').onclick=()=>{ setOffset(Math.round((current.R.t0-current.ov.R.t0)/1000)); ovMsg('Starts angeglichen.',false); };
+$('btnAlignAuto').onclick=autoAlign;
+$('btnOvClear').onclick=()=>{ current.ov=null; updateOvUi(); renderCharts(current.R); renderCompare(); };
+$('btnMergeFit').onclick=()=>exportMerged('fit');
+$('btnMergeTcx').onclick=()=>exportMerged('tcx');
 $('btnSumClose').onclick=closeSummary;
 $('summary').addEventListener('click',e=>{ if(e.target===$('summary')) closeSummary(); });
 document.addEventListener('keydown',e=>{ if(e.key==='Escape' && !$('summary').hidden) closeSummary(); });
 $('btnDlFit').onclick=()=>{ const x=current.opts.exp; download(x.name+'.fit',x.fit,'application/octet-stream'); markSaved(); };
 $('btnDlTcx').onclick=()=>{ const x=current.opts.exp; download(x.name+'.tcx',x.tcx,'application/vnd.garmin.tcx+xml'); markSaved(); };
-$('inFtp').onchange=()=>{ profile.ftp=Math.max(0,parseInt($('inFtp').value)||0); saveProfile(); if(current) renderSummary(); };
-$('inHrmax').onchange=()=>{ profile.hrmax=Math.min(250,Math.max(100,parseInt($('inHrmax').value)||190)); saveProfile(); if(current) renderSummary(); };
+window.addEventListener('profilechange',()=>{ if(current && !$('summary').hidden) renderSummary(); });
 window.addEventListener('resize',()=>{ if(!$('summary').hidden) sumDraws.forEach(d=>d()); });
 window.addEventListener('beforeunload',e=>{ if(pendingExport){ e.preventDefault(); e.returnValue=''; } });
